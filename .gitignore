@@ -1,0 +1,25 @@
+# Build
+target/
+
+# IDEs
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+.classpath
+.project
+.settings/
+.factorypath
+.apt_generated/
+bin/
+out/
+
+# Ambiente / segredos
+.env
+*.env.local
+
+# Logs e SO
+*.log
+.DS_Store
+Thumbs.db

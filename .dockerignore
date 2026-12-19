@@ -1,0 +1,11 @@
+# Só o necessário para o build entra no contexto enviado ao Docker.
+.git
+.idea
+.vscode
+**/target
+docs
+infrastructure
+scripts
+*.md
+.env
+.env.*

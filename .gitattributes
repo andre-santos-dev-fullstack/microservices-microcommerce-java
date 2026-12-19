@@ -1,0 +1,7 @@
+# Normaliza para LF no repositório. Scripts executados em containers Linux precisam de LF também
+# na árvore de trabalho do Windows (core.autocrlf=true converteria para CRLF).
+* text=auto
+*.sh text eol=lf
+mvnw text eol=lf
+*.cmd text eol=crlf
+*.jar binary

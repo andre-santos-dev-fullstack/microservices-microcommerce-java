@@ -1,0 +1,170 @@
+# MicroCommerce Java: ambiente completo.
+#   docker compose up -d --build
+# Variáveis opcionais em .env (veja .env.example); sem .env, valem os padrões abaixo.
+#
+# Substituto direto do MicroCommerce .NET: mesmos bancos, mesmo volume do PostgreSQL e do RabbitMQ,
+# mesmas portas no host. Desligue um (docker compose down no outro projeto) antes de ligar este; os
+# dois disputam as mesmas portas. Os dados continuam lá, e o mesmo front funciona com qualquer um.
+
+name: microcommerce-java
+
+# Readiness: cada serviço só fica "healthy" quando as dependências essenciais respondem.
+x-java-healthcheck: &java-healthcheck
+  test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health/readiness"]
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 40s
+
+x-rabbitmq-env: &rabbitmq-env
+  SPRING_RABBITMQ_HOST: rabbitmq
+  SPRING_RABBITMQ_USERNAME: ${RABBITMQ_USER:-microcommerce}
+  SPRING_RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-microcommerce}
+
+services:
+
+  # ---------- infraestrutura ----------
+
+  postgres:
+    # Mesma versão major do projeto .NET: os dois usam o mesmo diretório de dados (volume).
+    image: postgres:17-alpine
+    container_name: microcommerce-java-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-microcommerce}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-microcommerce}
+      POSTGRES_DB: ${CATALOG_DB:-microcommerce_catalog}
+      ORDER_DB: ${ORDER_DB:-microcommerce_order}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh:ro
+    healthcheck:
+      # Via TCP e no banco do Order: só fica saudável depois que o script de init terminou.
+      test: ["CMD-SHELL", "psql -h 127.0.0.1 -U $$POSTGRES_USER -d $$ORDER_DB -c 'SELECT 1' > /dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks: [backend]
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    container_name: microcommerce-java-rabbitmq
+    # Nome do nó fixo (rabbit@rabbitmq), igual ao do projeto .NET: os dados do volume continuam válidos.
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-microcommerce}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-microcommerce}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    networks: [backend]
+    restart: unless-stopped
+
+  # ---------- serviços ----------
+  # Catalog, Order e Notification ficam expostos no host porque o front os consulta direto (health
+  # checks e /api/notifications, pelo proxy do Vite). Num ambiente real, só o gateway seria publicado.
+
+  catalog-service:
+    build:
+      context: .
+      dockerfile: catalog-service/Dockerfile
+    image: microcommerce-java/catalog-service:latest
+    container_name: microcommerce-java-catalog
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${CATALOG_DB:-microcommerce_catalog}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-microcommerce}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-microcommerce}
+    ports:
+      - "${CATALOG_PORT:-5001}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck: *java-healthcheck
+    networks: [backend]
+    restart: unless-stopped
+
+  order-service:
+    build:
+      context: .
+      dockerfile: order-service/Dockerfile
+    image: microcommerce-java/order-service:latest
+    container_name: microcommerce-java-order
+    environment:
+      <<: *rabbitmq-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${ORDER_DB:-microcommerce_order}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-microcommerce}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-microcommerce}
+      CATALOG_BASE_URL: http://catalog-service:8080
+    ports:
+      - "${ORDER_PORT:-5002}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      catalog-service:
+        condition: service_healthy
+    healthcheck: *java-healthcheck
+    networks: [backend]
+    restart: unless-stopped
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: notification-service/Dockerfile
+    image: microcommerce-java/notification-service:latest
+    container_name: microcommerce-java-notification
+    environment:
+      <<: *rabbitmq-env
+    ports:
+      - "${NOTIFICATION_PORT:-5003}:8080"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    healthcheck: *java-healthcheck
+    networks: [backend]
+    restart: unless-stopped
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: api-gateway/Dockerfile
+    image: microcommerce-java/api-gateway:latest
+    container_name: microcommerce-java-gateway
+    environment:
+      CATALOG_SERVICE_URL: http://catalog-service:8080
+      ORDER_SERVICE_URL: http://order-service:8080
+    ports:
+      - "${GATEWAY_PORT:-5000}:8080"
+    depends_on:
+      catalog-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+    healthcheck: *java-healthcheck
+    networks: [backend]
+    restart: unless-stopped
+
+networks:
+  backend:
+    name: microcommerce-java-backend
+
+# PostgreSQL e RabbitMQ usam os mesmos volumes do projeto .NET (nomes fixos): é isso que faz a troca
+# de implementação manter os dados. O Compose avisa que o volume "foi criado por outro projeto" quando
+# o .NET subiu primeiro; o aviso é esperado.
+volumes:
+  postgres-data:
+    name: microcommerce-postgres-data
+  rabbitmq-data:
+    name: microcommerce-rabbitmq-data

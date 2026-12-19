@@ -1,0 +1,21 @@
+spring:
+  application:
+    name: notification-service
+
+server:
+  # Mesma porta do perfil "http" do projeto .NET, para rodar fora do Docker sem mudar o front.
+  # No container, SERVER_PORT=8080.
+  port: ${SERVER_PORT:5003}
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      # /actuator/health/liveness e /actuator/health/readiness
+      probes:
+        enabled: true
+      show-details: never
